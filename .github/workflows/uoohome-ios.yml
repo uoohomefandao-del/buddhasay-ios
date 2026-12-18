@@ -1,0 +1,312 @@
+# UooHome iOS：在 GitHub 云端 Mac 上生成 Capacitor 工程、打包、上传 TestFlight；再填 App Store 资料和截图；最后可提交审核
+name: uoohome-ios
+on:
+  workflow_dispatch:
+    inputs:
+      step:
+        description: build | store | submit
+        default: build
+  push:
+    paths: ['.github/workflows/uoohome-ios.yml']
+env:
+  TEAM_ID: 8F73BCLSYV
+  BUNDLE_ID: com.uoohome.web
+  APP_ID: '6849251414'
+  ASC_KEY_ID: ${{ vars.ASC_KEY_ID }}
+  ASC_ISSUER_ID: ${{ vars.ASC_ISSUER_ID }}
+jobs:
+  build:
+    if: github.event_name == 'push' || inputs.step == 'build'
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/setup-node@v5
+        with: { node-version: 22 }
+      - name: Pick Xcode 26
+        run: |
+          X=$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)
+          test -n "$X" && sudo xcode-select -s "$X" && xcodebuild -version
+      - name: API key
+        env: { P8: "${{ secrets.ASC_KEY_P8 }}" }
+        run: |
+          mkdir -p ~/private_keys
+          printf '%s\n' "$P8" > ~/private_keys/AuthKey_$ASC_KEY_ID.p8
+          echo "KEY=$HOME/private_keys/AuthKey_$ASC_KEY_ID.p8" >> $GITHUB_ENV
+      - name: Make Capacitor project
+        run: |
+          mkdir app && cd app
+          cat > package.json <<'J'
+          {"name":"uoohome-app","private":true,"version":"1.0.0",
+           "dependencies":{"@capacitor/core":"^7.4.0","@capacitor/ios":"^7.4.0","@capacitor/push-notifications":"^7.0.0","@capacitor/local-notifications":"^7.0.0","@capacitor/preferences":"^7.0.0","@capacitor-community/apple-sign-in":"^7.1.0"},
+           "devDependencies":{"@capacitor/cli":"^7.4.0"}}
+          J
+          cat > capacitor.config.json <<'J'
+          {"appId":"com.uoohome.web","appName":"UooHome","webDir":"www","appendUserAgent":"UooHomeApp/1.0",
+           "server":{"url":"https://uoohome.com/app","allowNavigation":["uoohome.com","*.uoohome.com","*.stripe.com","*.stripe.network","*.paypal.com","*.paypalobjects.com"],"errorPath":"offline.html"},
+           "ios":{"contentInset":"never","backgroundColor":"#ffffff","scheme":"UooHome"},
+           "plugins":{"PushNotifications":{"presentationOptions":["badge","sound","alert"]}}}
+          J
+          mkdir www
+          echo "<!DOCTYPE html><meta charset=utf-8><title>UooHome</title><script>location.replace('https://uoohome.com/app')</script>" > www/index.html
+          cat > www/offline.html <<'J'
+          <!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>UooHome</title>
+          <style>body{margin:0;padding:calc(env(safe-area-inset-top) + 20px) 20px 40px;font:16px/1.6 -apple-system,system-ui,sans-serif;color:#14202b;background:#fff}
+          img{width:64px;height:64px;border-radius:15px}h1{font-size:20px;margin:12px 0 4px}.muted{color:#5b6b7a;font-size:14px}
+          button{border:0;border-radius:999px;padding:10px 22px;background:#0D5EAF;color:#fff;font:600 16px -apple-system,system-ui;margin:14px 0}
+          .trip{border:1px solid #dbe5f0;border-radius:14px;padding:12px 14px;margin:12px 0}.trip h2{font-size:16px;margin:0 0 6px}.trip pre{white-space:pre-wrap;font:15px/1.6 -apple-system,system-ui;margin:0;display:none}.trip.open pre{display:block}</style></head>
+          <body><img src="icon.png" alt=""><h1 id="t">暂时没有网络</h1><div class="muted" id="m">连上网后点「重试」。下面是保存在手机里的行程，离线也能看。</div>
+          <button id="r">重试</button><div id="list"></div>
+          <script>
+          const zh=(navigator.language||'').startsWith('zh');
+          if(!zh){t.textContent='No internet connection';m.textContent='Tap Retry when you are back online. Your saved trips below work offline.';r.textContent='Retry'}
+          r.onclick=()=>location.href='https://uoohome.com/app';
+          const P=window.Capacitor&&Capacitor.Plugins&&Capacitor.Plugins.Preferences;
+          if(P)P.get({key:'uoo_offline'}).then(x=>{let a=[];try{a=JSON.parse(x.value||'[]')}catch(e){}
+            for(const it of a){const d=document.createElement('div');d.className='trip';const h=document.createElement('h2');h.textContent=it.title||'UooHome';
+              const s=document.createElement('div');s.className='muted';s.textContent=new Date(it.at).toLocaleString();const p=document.createElement('pre');p.textContent=it.text||'';
+              d.append(h,s,p);d.onclick=()=>d.classList.toggle('open');list.append(d)}});
+          </script></body></html>
+          J
+          curl -fsSL -o icon-1024.png https://uoohome.com/assets/app-icon-1024.png || { curl -fsSL -o i512.png https://uoohome.com/assets/app-icon-512.png && sips -z 1024 1024 i512.png --out icon-1024.png; }
+          cp icon-1024.png www/icon.png
+          npm install --no-audit --no-fund
+          npx cap add ios
+          npx cap sync ios
+      - name: Patch iOS project
+        run: |
+          cd app
+          python3 -m pip install --quiet --break-system-packages pillow || python3 -m pip install --quiet pillow
+          python3 - <<'PY'
+          import plistlib, glob, os, re, json
+          from PIL import Image
+          p='ios/App/App/Info.plist'
+          d=plistlib.load(open(p,'rb'))
+          d['CFBundleDisplayName']='UooHome'
+          d['ITSAppUsesNonExemptEncryption']=False
+          d['CFBundleLocalizations']=['zh-Hans','en','el']
+          d['UISupportedInterfaceOrientations']=['UIInterfaceOrientationPortrait']
+          plistlib.dump(d,open(p,'wb'))
+          plistlib.dump({'aps-environment':'production','com.apple.developer.applesignin':['Default']},open('ios/App/App/App.entitlements','wb'))
+          x='ios/App/App.xcodeproj/project.pbxproj'
+          s=open(x).read()
+          s=s.replace('INFOPLIST_FILE = App/Info.plist;','CODE_SIGN_ENTITLEMENTS = App/App.entitlements;\n\t\t\t\tINFOPLIST_FILE = App/Info.plist;')
+          open(x,'w').write(s)
+          a='ios/App/App/AppDelegate.swift'
+          s=open(a).read()
+          if 'didRegisterForRemoteNotificationsWithDeviceToken' not in s:
+              add='''
+              func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
+                  NotificationCenter.default.post(name: .capacitorDidRegisterForRemoteNotifications, object: deviceToken)
+              }
+              func application(_ application: UIApplication, didFailToRegisterForRemoteNotificationsWithError error: Error) {
+                  NotificationCenter.default.post(name: .capacitorDidFailToRegisterForRemoteNotifications, object: error)
+              }
+          '''
+              i=s.rfind('}')
+              s=s[:i]+add+s[i:]
+          open(a,'w').write(s)
+          icon=Image.open('icon-1024.png').convert('RGB').resize((1024,1024))
+          ic='ios/App/App/Assets.xcassets/AppIcon.appiconset'
+          for f in glob.glob(ic+'/*.png'): os.remove(f)
+          icon.save(ic+'/AppIcon-1024.png')
+          json.dump({"images":[{"filename":"AppIcon-1024.png","idiom":"universal","platform":"ios","size":"1024x1024"}],"info":{"author":"xcode","version":1}},open(ic+'/Contents.json','w'))
+          sp='ios/App/App/Assets.xcassets/Splash.imageset'
+          bg=Image.new('RGB',(2732,2732),(255,255,255)); m=icon.resize((360,360)); bg.paste(m,(1186,1186))
+          for f in glob.glob(sp+'/*.png'): bg.save(f)
+          PY
+          grep -n "CODE_SIGN_ENTITLEMENTS" ios/App/App.xcodeproj/project.pbxproj
+          tail -12 ios/App/App/AppDelegate.swift
+          ls ios/App
+      - name: Archive
+        run: |
+          cd app/ios/App
+          if [ -d App.xcworkspace ]; then P="-workspace App.xcworkspace"; else P="-project App.xcodeproj"; fi
+          xcodebuild $P -scheme App -configuration Release \
+            -destination 'generic/platform=iOS' -archivePath $RUNNER_TEMP/App.xcarchive \
+            DEVELOPMENT_TEAM=$TEAM_ID PRODUCT_BUNDLE_IDENTIFIER=$BUNDLE_ID TARGETED_DEVICE_FAMILY=1 \
+            CURRENT_PROJECT_VERSION=${{ github.run_number }} MARKETING_VERSION=1.0 \
+            CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO AD_HOC_CODE_SIGNING_ALLOWED=YES PROVISIONING_PROFILE_SPECIFIER= \
+            archive | tail -40
+          codesign -d --entitlements :- $RUNNER_TEMP/App.xcarchive/Products/Applications/App.app || true
+      - name: Upload to TestFlight
+        run: |
+          cat > $RUNNER_TEMP/export.plist <<PL
+          <?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict><key>method</key><string>app-store-connect</string><key>destination</key><string>upload</string>
+          <key>teamID</key><string>$TEAM_ID</string><key>signingStyle</key><string>automatic</string></dict></plist>
+          PL
+          xcodebuild -exportArchive -archivePath $RUNNER_TEMP/App.xcarchive -exportOptionsPlist $RUNNER_TEMP/export.plist \
+            -exportPath $RUNNER_TEMP/out -allowProvisioningUpdates \
+            -authenticationKeyPath $KEY -authenticationKeyID $ASC_KEY_ID -authenticationKeyIssuerID $ASC_ISSUER_ID
+      - if: always()
+        run: echo "build ${{ github.run_number }} done (status ${{ job.status }})" >> $GITHUB_STEP_SUMMARY
+
+  store:
+    if: github.event_name == 'push' || inputs.step == 'store'
+    runs-on: ubuntu-latest
+    env:
+      ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+    steps:
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - run: pip install pyjwt cryptography requests playwright && python -m playwright install --with-deps chromium
+      - name: Screenshots
+        run: |
+          mkdir -p shots && cat > s.py <<'P'
+          from playwright.sync_api import sync_playwright
+          pages = ['https://uoohome.com/zh', 'https://uoohome.com/zh/buildings/10', 'https://uoohome.com/zh/apartments/x201', 'https://uoohome.com/zh/services', 'https://uoohome.com/zh/guest-login']
+          with sync_playwright() as pw:
+              b = pw.chromium.launch()
+              c = b.new_context(viewport={'width':440,'height':956}, device_scale_factor=3, is_mobile=True, has_touch=True, locale='zh-CN',
+                user_agent='Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 UooHomeApp/1.0')
+              p = c.new_page()
+              p.add_init_script("try{localStorage.setItem('uoo_home_screen_hint','1')}catch(e){}")
+              n = 0
+              for u in pages:
+                  r = p.goto(u, wait_until='load'); p.wait_for_timeout(4000)
+                  print(u, r.status if r else None)
+                  if r and r.status == 200:
+                      n += 1; p.screenshot(path=f'shots/{n}.png')
+              b.close()
+          P
+          python s.py && ls -la shots
+      - uses: actions/upload-artifact@v4
+        with: { name: uoohome-shots, path: shots }
+      - name: Store page, screenshots, review details
+        run: |
+          cat > st.py <<'P'
+          import os, time, jwt, requests, hashlib, glob, json
+          key = os.environ['ASC_KEY_P8']
+          def tok():
+              return jwt.encode({'iss': os.environ['ASC_ISSUER_ID'], 'iat': int(time.time()), 'exp': int(time.time()) + 1000, 'aud': 'appstoreconnect-v1'}, key, algorithm='ES256', headers={'kid': os.environ['ASC_KEY_ID'], 'typ': 'JWT'})
+          A = 'https://api.appstoreconnect.apple.com'
+          def api(m, path, ok=False, **kw):
+              r = requests.request(m, path if path.startswith('http') else A + path, headers={'Authorization': 'Bearer ' + tok()}, **kw)
+              if r.status_code >= 300:
+                  print('ERR', m, path, r.status_code, r.text[:1500])
+                  if not ok: raise SystemExit(1)
+                  return None
+              return r.json() if r.text else {}
+          APP = os.environ['APP_ID']
+          T = {
+           'zh-Hans': dict(subtitle='雅典公寓 官网直订更省钱', privacy='https://uoohome.com/zh/privacy', support='https://uoohome.com/zh/about', marketing='https://uoohome.com/zh',
+             keywords='雅典,希腊,民宿,公寓,短租,订房,旅行,住宿,Athens,Greece,apartment',
+             promo='雅典自营公寓，官网直订更省钱。预订确认和管家消息即时推送。',
+             desc='UooHome 是雅典的公寓品牌，经营和打理自己的公寓。\n\n在 App 里你可以：\n• 看各栋楼和每个房间的照片、设施和位置，选日期直接预订\n• 用 Apple 账户一键登录，银行卡或 PayPal 付款\n• 预订确认、管家回复即时推送到手机\n• 入住当天和退房前一天自动提醒\n• 行程和入住指引保存在手机里，没网也能看\n• 和管家直接发消息，小U 帮你找房、回答问题\n• 接机、包车、保洁等当地服务一起预订\n\n管家和保洁用同一个 App：新订单、保洁任务即时推送，日历、订单和消息随手处理。\n\n官网直订更省钱。'),
+           'en-US': dict(subtitle='Athens apartments, book direct', privacy='https://uoohome.com/en/privacy', support='https://uoohome.com/en/about', marketing='https://uoohome.com/en',
+             keywords='Athens,Greece,apartment,holiday rental,stay,booking,travel,hotel,Piraeus',
+             promo='Our own apartments in Athens. Booking confirmations and host messages arrive as notifications.',
+             desc='UooHome is an apartment brand in Athens that runs its own apartments.\n\nIn the app you can:\n• See every building and apartment with photos, amenities and location, pick dates and book\n• Sign in with Apple in one tap, pay by card or PayPal\n• Get notifications when your booking is confirmed and when your host replies\n• Get reminders on your check-in day and the evening before check-out\n• Keep your trips and check-in guide on your phone, readable offline\n• Message your host directly; our assistant U helps you find an apartment and answers questions\n• Add local services such as airport transfers and cleaning\n\nHosts and cleaners use the same app: new bookings and cleaning tasks arrive as notifications, and calendar, bookings and messages are at hand.'),
+          }
+          infos = api('GET', f'/v1/apps/{APP}/appInfos')['data']
+          info = infos[0]; print('appInfo', info['id'], info['attributes'].get('appStoreState'))
+          api('PATCH', f"/v1/appInfos/{info['id']}", ok=True, json={'data': {'type': 'appInfos', 'id': info['id'], 'relationships': {'primaryCategory': {'data': {'type': 'appCategories', 'id': 'TRAVEL'}}}}})
+          locs = {l['attributes']['locale']: l for l in api('GET', f"/v1/appInfos/{info['id']}/appInfoLocalizations")['data']}
+          for lc, t in T.items():
+              attrs = {'subtitle': t['subtitle'], 'privacyPolicyUrl': t['privacy']}
+              if lc in locs:
+                  api('PATCH', f"/v1/appInfoLocalizations/{locs[lc]['id']}", ok=True, json={'data': {'type': 'appInfoLocalizations', 'id': locs[lc]['id'], 'attributes': attrs}})
+              else:
+                  api('POST', '/v1/appInfoLocalizations', ok=True, json={'data': {'type': 'appInfoLocalizations', 'attributes': {'locale': lc, 'name': 'UooHome', **attrs}, 'relationships': {'appInfo': {'data': {'type': 'appInfos', 'id': info['id']}}}}})
+              print('appInfo loc', lc)
+          vs = api('GET', f'/v1/apps/{APP}/appStoreVersions')['data']
+          v = [v for v in vs if v['attributes']['appStoreState'] in ('PREPARE_FOR_SUBMISSION', 'DEVELOPER_REJECTED', 'REJECTED', 'METADATA_REJECTED')][0]
+          api('PATCH', f"/v1/appStoreVersions/{v['id']}", ok=True, json={'data': {'type': 'appStoreVersions', 'id': v['id'], 'attributes': {'copyright': '2026 UOOHOME DEVELOPMENT', 'releaseType': 'AFTER_APPROVAL'}}})
+          vlocs = {l['attributes']['locale']: l for l in api('GET', f"/v1/appStoreVersions/{v['id']}/appStoreVersionLocalizations")['data']}
+          for lc, t in T.items():
+              attrs = {'description': t['desc'], 'keywords': t['keywords'], 'supportUrl': t['support'], 'marketingUrl': t['marketing'], 'promotionalText': t['promo']}
+              if lc in vlocs:
+                  api('PATCH', f"/v1/appStoreVersionLocalizations/{vlocs[lc]['id']}", ok=True, json={'data': {'type': 'appStoreVersionLocalizations', 'id': vlocs[lc]['id'], 'attributes': attrs}})
+              else:
+                  r = api('POST', '/v1/appStoreVersionLocalizations', ok=True, json={'data': {'type': 'appStoreVersionLocalizations', 'attributes': {'locale': lc, **attrs}, 'relationships': {'appStoreVersion': {'data': {'type': 'appStoreVersions', 'id': v['id']}}}}})
+                  if r: vlocs[lc] = r['data']
+              print('version loc', lc)
+          for lc, loc in vlocs.items():
+              sets = api('GET', f"/v1/appStoreVersionLocalizations/{loc['id']}/appScreenshotSets")['data']
+              s = [x for x in sets if x['attributes']['screenshotDisplayType'] == 'APP_IPHONE_67']
+              if s:
+                  s = s[0]
+                  for old in api('GET', f"/v1/appScreenshotSets/{s['id']}/appScreenshots")['data']:
+                      api('DELETE', f"/v1/appScreenshots/{old['id']}")
+              else:
+                  s = api('POST', '/v1/appScreenshotSets', json={'data': {'type': 'appScreenshotSets', 'attributes': {'screenshotDisplayType': 'APP_IPHONE_67'}, 'relationships': {'appStoreVersionLocalization': {'data': {'type': 'appStoreVersionLocalizations', 'id': loc['id']}}}}})['data']
+              for f in sorted(glob.glob('shots/*.png')):
+                  b = open(f, 'rb').read()
+                  sc = api('POST', '/v1/appScreenshots', json={'data': {'type': 'appScreenshots', 'attributes': {'fileName': os.path.basename(f), 'fileSize': len(b)}, 'relationships': {'appScreenshotSet': {'data': {'type': 'appScreenshotSets', 'id': s['id']}}}}})['data']
+                  for op in sc['attributes']['uploadOperations']:
+                      h = {x['name']: x['value'] for x in op['requestHeaders']}
+                      requests.request(op['method'], op['url'], headers=h, data=b[op['offset']:op['offset'] + op['length']])
+                  api('PATCH', f"/v1/appScreenshots/{sc['id']}", json={'data': {'type': 'appScreenshots', 'id': sc['id'], 'attributes': {'uploaded': True, 'sourceFileChecksum': hashlib.md5(b).hexdigest()}}})
+                  print('shot', lc, f)
+          notes = ("UooHome is the app of an apartment company in Athens (we run our own apartments). Browsing needs no account. "
+                   "Guests sign in with Sign in with Apple (native) or a one-time code sent by email, so no demo account is needed; you can book nothing and still open My trips, Messages and Profile. "
+                   "Native features: push notifications (booking confirmed, host replies; for staff: new bookings and cleaning tasks), local reminders on check-in day and the evening before check-out, "
+                   "trips and check-in guides saved on the phone and readable offline (turn on airplane mode after opening a trip), native Sign in with Apple. "
+                   "Accounts can be deleted in the app: Profile > Delete account. Payments for stays are physical services paid by card (Stripe) or PayPal. "
+                   "Staff screens (hosts, cleaners) are only for people the owner invites.")
+          me = api('GET', '/v1/users?limit=50', ok=True)
+          email = ''
+          for u in (me or {}).get('data', []):
+              if 'ACCOUNT_HOLDER' in u['attributes'].get('roles', []): email = u['attributes']['username']
+          attrs = {'contactFirstName': 'Fandao', 'contactLastName': 'Hong', 'demoAccountRequired': False, 'notes': notes}
+          if email: attrs['contactEmail'] = email
+          if os.environ.get('REVIEW_PHONE'): attrs['contactPhone'] = os.environ['REVIEW_PHONE']
+          rd = api('GET', f"/v1/appStoreVersions/{v['id']}/appStoreReviewDetail", ok=True)
+          if rd and rd.get('data'):
+              api('PATCH', f"/v1/appStoreReviewDetails/{rd['data']['id']}", ok=True, json={'data': {'type': 'appStoreReviewDetails', 'id': rd['data']['id'], 'attributes': attrs}})
+          else:
+              api('POST', '/v1/appStoreReviewDetails', ok=True, json={'data': {'type': 'appStoreReviewDetails', 'attributes': attrs, 'relationships': {'appStoreVersion': {'data': {'type': 'appStoreVersions', 'id': v['id']}}}}})
+          print('review details saved')
+          builds = api('GET', f"/v1/builds?filter[app]={APP}&sort=-uploadedDate&limit=5")['data']
+          for b in builds: print('build', b['attributes']['version'], b['attributes']['processingState'])
+          P
+          set -o pipefail
+          python st.py 2>&1 | tee out.txt
+        env:
+          REVIEW_PHONE: ${{ secrets.REVIEW_PHONE }}
+      - if: always()
+        run: |
+          { echo '```'; cat out.txt 2>/dev/null; echo '```'; } >> $GITHUB_STEP_SUMMARY
+
+  submit:
+    if: inputs.step == 'submit'
+    runs-on: ubuntu-latest
+    env:
+      ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+    steps:
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - run: pip install pyjwt cryptography requests
+      - name: Attach newest build and submit
+        run: |
+          cat > sub.py <<'P'
+          import os, time, jwt, requests
+          key = os.environ['ASC_KEY_P8']
+          def tok():
+              return jwt.encode({'iss': os.environ['ASC_ISSUER_ID'], 'iat': int(time.time()), 'exp': int(time.time()) + 1000, 'aud': 'appstoreconnect-v1'}, key, algorithm='ES256', headers={'kid': os.environ['ASC_KEY_ID'], 'typ': 'JWT'})
+          A = 'https://api.appstoreconnect.apple.com'
+          def api(m, path, ok=False, **kw):
+              r = requests.request(m, A + path, headers={'Authorization': 'Bearer ' + tok()}, **kw)
+              if r.status_code >= 300:
+                  print('ERR', m, path, r.status_code, r.text[:3000])
+                  if not ok: raise SystemExit(1)
+                  return None
+              return r.json() if r.text else {}
+          APP = os.environ['APP_ID']
+          vs = api('GET', f'/v1/apps/{APP}/appStoreVersions')['data']
+          v = [v for v in vs if v['attributes']['appStoreState'] in ('PREPARE_FOR_SUBMISSION', 'DEVELOPER_REJECTED', 'REJECTED', 'METADATA_REJECTED')][0]
+          b = [b for b in api('GET', f"/v1/builds?filter[app]={APP}&sort=-uploadedDate&limit=5")['data'] if b['attributes']['processingState'] == 'VALID'][0]
+          print('build', b['attributes']['version'])
+          api('PATCH', f"/v1/appStoreVersions/{v['id']}/relationships/build", json={'data': {'type': 'builds', 'id': b['id']}})
+          subs = api('GET', f"/v1/reviewSubmissions?filter[app]={APP}&filter[state]=READY_FOR_REVIEW,UNRESOLVED_ISSUES", ok=True)
+          sub = subs['data'][0] if subs and subs['data'] else api('POST', '/v1/reviewSubmissions', json={'data': {'type': 'reviewSubmissions', 'attributes': {'platform': 'IOS'}, 'relationships': {'app': {'data': {'type': 'apps', 'id': APP}}}}})['data']
+          items = api('GET', f"/v1/reviewSubmissions/{sub['id']}/items", ok=True)
+          if not (items and items['data']):
+              api('POST', '/v1/reviewSubmissionItems', json={'data': {'type': 'reviewSubmissionItems', 'relationships': {'reviewSubmission': {'data': {'type': 'reviewSubmissions', 'id': sub['id']}}, 'appStoreVersion': {'data': {'type': 'appStoreVersions', 'id': v['id']}}}}})
+          r = api('PATCH', f"/v1/reviewSubmissions/{sub['id']}", json={'data': {'type': 'reviewSubmissions', 'id': sub['id'], 'attributes': {'submitted': True}}})
+          print('SUBMITTED', r['data']['attributes'])
+          P
+          set -o pipefail
+          python sub.py 2>&1 | tee out.txt
+      - if: always()
+        run: |
+          { echo '```'; cat out.txt 2>/dev/null; echo '```'; } >> $GITHUB_STEP_SUMMARY
