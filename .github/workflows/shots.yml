@@ -1,0 +1,78 @@
+name: shots
+on:
+  workflow_dispatch:
+  push:
+    paths: ['.github/workflows/shots.yml']
+jobs:
+  shots:
+    runs-on: ubuntu-latest
+    env:
+      APP_ID: '6848895369'
+      ASC_KEY_ID: ${{ vars.ASC_KEY_ID }}
+      ASC_ISSUER_ID: ${{ vars.ASC_ISSUER_ID }}
+      ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+    steps:
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - run: pip install pyjwt cryptography requests playwright && python -m playwright install --with-deps chromium
+      - name: Screenshots
+        run: |
+          mkdir -p shots && cat > s.py <<'P'
+          from playwright.sync_api import sync_playwright
+          with sync_playwright() as pw:
+              b = pw.chromium.launch()
+              c = b.new_context(viewport={'width':440,'height':956}, device_scale_factor=3, is_mobile=True, has_touch=True, locale='zh-CN')
+              p = c.new_page()
+              p.add_init_script("try{localStorage.setItem('sdx_app_hint','1')}catch(e){}")
+              p.goto('https://buddhasay.com/zh/?src=ios', wait_until='load'); p.wait_for_timeout(6000)
+              n = 1; p.screenshot(path=f'shots/{n}.png')
+              tabs = p.query_selector_all('.nav button, .nav a')
+              for t in tabs[1:4]:
+                  t.click(); p.wait_for_timeout(3000); n += 1; p.screenshot(path=f'shots/{n}.png')
+              b.close()
+          P
+          python s.py && ls -la shots && python -c "import struct,glob;[print(f,struct.unpack('>II',open(f,'rb').read()[16:24])) for f in sorted(glob.glob('shots/*.png'))]"
+      - uses: actions/upload-artifact@v4
+        with: { name: shots, path: shots }
+      - name: Upload to App Store Connect
+        run: |
+          cat > up.py <<'P'
+          import os, time, jwt, requests, hashlib, glob
+          key = os.environ['ASC_KEY_P8']
+          def tok():
+              return jwt.encode({'iss': os.environ['ASC_ISSUER_ID'], 'iat': int(time.time()), 'exp': int(time.time()) + 1000, 'aud': 'appstoreconnect-v1'}, key, algorithm='ES256', headers={'kid': os.environ['ASC_KEY_ID'], 'typ': 'JWT'})
+          A = 'https://api.appstoreconnect.apple.com'
+          def api(m, path, **kw):
+              r = requests.request(m, path if path.startswith('http') else A + path, headers={'Authorization': 'Bearer ' + tok()}, **kw)
+              if r.status_code >= 300: print(m, path, r.status_code, r.text[:1500]); r.raise_for_status()
+              return r.json() if r.text else {}
+          vs = api('GET', f"/v1/apps/{os.environ['APP_ID']}/appStoreVersions")['data']
+          for v in vs: print('version', v['id'], v['attributes']['versionString'], v['attributes']['appStoreState'])
+          v = [v for v in vs if v['attributes']['appStoreState'] in ('PREPARE_FOR_SUBMISSION', 'DEVELOPER_REJECTED', 'REJECTED', 'METADATA_REJECTED')][0]
+          locs = api('GET', f"/v1/appStoreVersions/{v['id']}/appStoreVersionLocalizations")['data']
+          for loc in locs:
+              print('loc', loc['attributes']['locale'])
+              sets = api('GET', f"/v1/appStoreVersionLocalizations/{loc['id']}/appScreenshotSets")['data']
+              s = [x for x in sets if x['attributes']['screenshotDisplayType'] == 'APP_IPHONE_67']
+              if s:
+                  s = s[0]
+                  for old in api('GET', f"/v1/appScreenshotSets/{s['id']}/appScreenshots")['data']:
+                      api('DELETE', f"/v1/appScreenshots/{old['id']}")
+              else:
+                  s = api('POST', '/v1/appScreenshotSets', json={'data': {'type': 'appScreenshotSets', 'attributes': {'screenshotDisplayType': 'APP_IPHONE_67'}, 'relationships': {'appStoreVersionLocalization': {'data': {'type': 'appStoreVersionLocalizations', 'id': loc['id']}}}}})['data']
+              for f in sorted(glob.glob('shots/*.png')):
+                  b = open(f, 'rb').read()
+                  sc = api('POST', '/v1/appScreenshots', json={'data': {'type': 'appScreenshots', 'attributes': {'fileName': os.path.basename(f), 'fileSize': len(b)}, 'relationships': {'appScreenshotSet': {'data': {'type': 'appScreenshotSets', 'id': s['id']}}}}})['data']
+                  for op in sc['attributes']['uploadOperations']:
+                      h = {x['name']: x['value'] for x in op['requestHeaders']}
+                      r = requests.request(op['method'], op['url'], headers=h, data=b[op['offset']:op['offset'] + op['length']])
+                      print('part', r.status_code)
+                  api('PATCH', f"/v1/appScreenshots/{sc['id']}", json={'data': {'type': 'appScreenshots', 'id': sc['id'], 'attributes': {'uploaded': True, 'sourceFileChecksum': hashlib.md5(b).hexdigest()}}})
+                  print('uploaded', loc['attributes']['locale'], f)
+          time.sleep(20)
+          for loc in locs:
+              for st in api('GET', f"/v1/appStoreVersionLocalizations/{loc['id']}/appScreenshotSets")['data']:
+                  for x in api('GET', f"/v1/appScreenshotSets/{st['id']}/appScreenshots")['data']:
+                      print(loc['attributes']['locale'], x['attributes']['fileName'], x['attributes'].get('assetDeliveryState'))
+          P
+          python up.py
