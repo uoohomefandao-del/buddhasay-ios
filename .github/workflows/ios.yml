@@ -1,0 +1,129 @@
+# 佛说 iOS：在 GitHub 云端 Mac 上生成工程、打包、上传 TestFlight，并上传 App Store 截图
+name: ios
+on: { workflow_dispatch: {} }
+env:
+  TEAM_ID: 8F73BCLSYV
+  BUNDLE_ID: com.buddhasay.app
+  ASC_KEY_ID: ${{ vars.ASC_KEY_ID }}
+  ASC_ISSUER_ID: ${{ vars.ASC_ISSUER_ID }}
+jobs:
+  build:
+    runs-on: macos-26
+    steps:
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - name: API key
+        env: { P8: "${{ secrets.ASC_KEY_P8 }}" }
+        run: |
+          mkdir -p ~/private_keys
+          printf '%s\n' "$P8" > ~/private_keys/AuthKey_$ASC_KEY_ID.p8
+          echo "KEY=$HOME/private_keys/AuthKey_$ASC_KEY_ID.p8" >> $GITHUB_ENV
+      - name: Make Capacitor project
+        run: |
+          mkdir app && cd app
+          cat > package.json <<'J'
+          {"name":"buddhasay-app","private":true,"version":"1.0.0",
+           "dependencies":{"@capacitor/core":"^8.0.0","@capacitor/ios":"^8.0.0","@capacitor/local-notifications":"^8.0.0","@capacitor-community/text-to-speech":"^8.0.2"},
+           "devDependencies":{"@capacitor/cli":"^8.0.0"}}
+          J
+          cat > capacitor.config.json <<'J'
+          {"appId":"com.buddhasay.app","appName":"佛说","webDir":"www",
+           "server":{"url":"https://buddhasay.com/zh/?src=ios","allowNavigation":["buddhasay.com","saodixiang.com","sweepelephant.com"],"errorPath":"offline.html"},
+           "ios":{"limitsNavigationsToAppBoundDomains":true,"contentInset":"never","backgroundColor":"#141b2d"}}
+          J
+          mkdir www
+          echo "<!DOCTYPE html><meta charset=utf-8><title>佛说</title><script>location.replace('https://buddhasay.com/zh/?src=ios')</script>" > www/index.html
+          cat > www/offline.html <<'J'
+          <!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>佛说</title>
+          <style>body{margin:0;min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;background:#141b2d;color:#f4ecd8;font:16px/1.7 system-ui,-apple-system,sans-serif;text-align:center;padding:24px;box-sizing:border-box}img{width:96px;height:96px;border-radius:22px;margin-bottom:18px}button{margin-top:18px;border:0;border-radius:999px;padding:10px 26px;background:#d4af6a;color:#141b2d;font:600 16px system-ui}</style></head>
+          <body><img src="icon.png" alt=""><div>暂时连不上网络。<br>连上网后点下面重试。</div><div style="opacity:.75;font-size:14px;margin-top:6px">No connection. Tap to try again.</div><button onclick="location.href='https://buddhasay.com/zh/?src=ios'">重试 / Retry</button></body></html>
+          J
+          curl -fsSL -o icon.svg https://buddhasay.com/icons/icon.svg
+          brew install librsvg >/dev/null
+          rsvg-convert -w 1024 -h 1024 icon.svg -o icon-1024.png
+          cp icon-1024.png www/icon.png
+          npm install --no-audit --no-fund
+          npx cap add ios
+          npx cap sync ios
+      - name: Patch iOS project
+        run: |
+          cd app
+          python3 -m pip install --quiet --break-system-packages pillow || python3 -m pip install --quiet pillow
+          python3 - <<'PY'
+          import plistlib, glob, os, re, json
+          from PIL import Image
+          p='ios/App/App/Info.plist'
+          d=plistlib.load(open(p,'rb'))
+          d['CFBundleDisplayName']='佛说'
+          d['UIBackgroundModes']=['audio']
+          d['WKAppBoundDomains']=['buddhasay.com','saodixiang.com','sweepelephant.com']
+          d['ITSAppUsesNonExemptEncryption']=False
+          d['CFBundleLocalizations']=['zh-Hans','en']
+          d['UIStatusBarStyle']='UIStatusBarStyleLightContent'
+          d['UISupportedInterfaceOrientations']=['UIInterfaceOrientationPortrait']
+          plistlib.dump(d,open(p,'wb'))
+          a='ios/App/App/AppDelegate.swift'
+          s=open(a).read()
+          if 'AVFoundation' not in s:
+              s=s.replace('import Capacitor','import Capacitor\nimport AVFoundation',1)
+              s=re.sub(r'(didFinishLaunchingWithOptions[^{]*\{)', r'\1\n        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .spokenAudio, options: [])\n        try? AVAudioSession.sharedInstance().setActive(true)', s, count=1)
+          open(a,'w').write(s)
+          icon=Image.open('icon-1024.png').convert('RGB').resize((1024,1024))
+          ic='ios/App/App/Assets.xcassets/AppIcon.appiconset'
+          for f in glob.glob(ic+'/*.png'): os.remove(f)
+          icon.save(ic+'/AppIcon-1024.png')
+          json.dump({"images":[{"filename":"AppIcon-1024.png","idiom":"universal","platform":"ios","size":"1024x1024"}],"info":{"author":"xcode","version":1}},open(ic+'/Contents.json','w'))
+          sp='ios/App/App/Assets.xcassets/Splash.imageset'
+          bg=Image.new('RGB',(2732,2732),(20,27,45)); m=Image.open('icon-1024.png').convert('RGBA').resize((420,420)); bg.paste(m,(1156,1156),m)
+          for f in glob.glob(sp+'/*.png'): bg.save(f)
+          PY
+          grep -n AVAudioSession ios/App/App/AppDelegate.swift
+      - name: Archive
+        run: |
+          cd app/ios/App
+          xcodebuild -project App.xcodeproj -scheme App -configuration Release \
+            -destination 'generic/platform=iOS' -archivePath $RUNNER_TEMP/App.xcarchive \
+            DEVELOPMENT_TEAM=$TEAM_ID PRODUCT_BUNDLE_IDENTIFIER=$BUNDLE_ID TARGETED_DEVICE_FAMILY=1 \
+            CURRENT_PROJECT_VERSION=${{ github.run_number }} MARKETING_VERSION=1.0 \
+            CODE_SIGN_STYLE=Automatic -allowProvisioningUpdates \
+            -authenticationKeyPath $KEY -authenticationKeyID $ASC_KEY_ID -authenticationKeyIssuerID $ASC_ISSUER_ID \
+            archive
+      - name: Upload to TestFlight
+        run: |
+          cat > $RUNNER_TEMP/export.plist <<PL
+          <?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict><key>method</key><string>app-store-connect</string><key>destination</key><string>upload</string>
+          <key>teamID</key><string>$TEAM_ID</string><key>signingStyle</key><string>automatic</string></dict></plist>
+          PL
+          xcodebuild -exportArchive -archivePath $RUNNER_TEMP/App.xcarchive -exportOptionsPlist $RUNNER_TEMP/export.plist \
+            -exportPath $RUNNER_TEMP/out -allowProvisioningUpdates \
+            -authenticationKeyPath $KEY -authenticationKeyID $ASC_KEY_ID -authenticationKeyIssuerID $ASC_ISSUER_ID
+      - name: Screenshots
+        run: |
+          mkdir -p shots/zh-Hans && cd shots
+          npm init -y >/dev/null && npm i --no-audit --no-fund playwright@1 >/dev/null && npx playwright install chromium >/dev/null
+          cat > s.js <<'J'
+          const { chromium } = require('playwright');
+          (async () => {
+            const b = await chromium.launch();
+            const c = await b.newContext({ viewport:{width:440,height:956}, deviceScaleFactor:3, isMobile:true, hasTouch:true, locale:'zh-CN' });
+            const p = await c.newPage();
+            await p.addInitScript(() => { try { localStorage.setItem('sdx_app_hint','1') } catch(e){} });
+            await p.goto('https://buddhasay.com/zh/?src=ios', { waitUntil:'load' }); await p.waitForTimeout(5000);
+            const tabs = await p.$$('.nav button, .nav a'); let i = 0;
+            await p.screenshot({ path:`zh-Hans/${++i}.png` });
+            for (const t of tabs.slice(1, 4)) { await t.click(); await p.waitForTimeout(2500); await p.screenshot({ path:`zh-Hans/${++i}.png` }); }
+            await b.close();
+          })();
+          J
+          node s.js && ls -la zh-Hans
+      - uses: actions/upload-artifact@v4
+        with: { name: screenshots, path: shots/zh-Hans }
+      - name: Upload screenshots to App Store Connect
+        run: |
+          cat > $RUNNER_TEMP/key.json <<J
+          {"key_id":"$ASC_KEY_ID","issuer_id":"$ASC_ISSUER_ID","key_filepath":"$KEY"}
+          J
+          fastlane deliver --api_key_path $RUNNER_TEMP/key.json --app_identifier $BUNDLE_ID --platform ios \
+            --skip_binary_upload --skip_metadata --skip_app_version_update --overwrite_screenshots \
+            --screenshots_path shots --force --precheck_include_in_app_purchases false
