@@ -47,7 +47,8 @@ jobs:
           cat > ../tools/icon.js <<'J'
           const { chromium } = require('playwright');
           (async () => { const b = await chromium.launch(); const p = await b.newPage({ viewport:{width:1024,height:1024} });
-            await p.goto('https://buddhasay.com/icons/icon.svg'); await p.addStyleTag({content:'html,body{margin:0}svg{display:block;width:1024px;height:1024px}'});
+            const svg = await (await fetch('https://buddhasay.com/icons/icon.svg')).text();
+            await p.setContent('<html><body style="margin:0"><style>svg{display:block;width:1024px;height:1024px}</style>' + svg + '</body></html>');
             await p.screenshot({ path: process.argv[2], clip:{x:0,y:0,width:1024,height:1024} }); await b.close(); })();
           J
           node ../tools/icon.js $PWD/icon-1024.png
