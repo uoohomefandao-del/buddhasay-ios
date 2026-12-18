@@ -1,0 +1,76 @@
+name: submit
+on:
+  workflow_dispatch:
+  push:
+    paths: ['.github/workflows/submit.yml']
+jobs:
+  submit:
+    runs-on: ubuntu-latest
+    env:
+      APP_ID: '6848895369'
+      BUILD_NO: '5'
+      ASC_KEY_ID: ${{ vars.ASC_KEY_ID }}
+      ASC_ISSUER_ID: ${{ vars.ASC_ISSUER_ID }}
+      ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+      REVIEW_PHONE: ${{ secrets.REVIEW_PHONE }}
+    steps:
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - run: pip install pyjwt cryptography requests
+      - name: Submit for review
+        run: |
+          cat > sub.py <<'P'
+          import os, time, jwt, requests, json
+          key = os.environ['ASC_KEY_P8']
+          def tok():
+              return jwt.encode({'iss': os.environ['ASC_ISSUER_ID'], 'iat': int(time.time()), 'exp': int(time.time()) + 1000, 'aud': 'appstoreconnect-v1'}, key, algorithm='ES256', headers={'kid': os.environ['ASC_KEY_ID'], 'typ': 'JWT'})
+          A = 'https://api.appstoreconnect.apple.com'
+          def api(m, path, ok=False, **kw):
+              r = requests.request(m, A + path, headers={'Authorization': 'Bearer ' + tok()}, **kw)
+              if r.status_code >= 300:
+                  print('ERR', m, path, r.status_code, json.dumps(r.json() if r.text else {}, ensure_ascii=False, indent=1)[:6000])
+                  if not ok: raise SystemExit(1)
+                  return None
+              return r.json() if r.text else {}
+          APP = os.environ['APP_ID']
+          vs = api('GET', f'/v1/apps/{APP}/appStoreVersions')['data']
+          v = [v for v in vs if v['attributes']['appStoreState'] in ('PREPARE_FOR_SUBMISSION', 'DEVELOPER_REJECTED', 'REJECTED', 'METADATA_REJECTED')][0]
+          print('version', v['id'], v['attributes'])
+          bs = api('GET', f"/v1/builds?filter[app]={APP}&filter[version]={os.environ['BUILD_NO']}")['data']
+          b = bs[0]; print('build', b['id'], b['attributes']['processingState'], b['attributes'].get('usesNonExemptEncryption'))
+          api('PATCH', f"/v1/appStoreVersions/{v['id']}/relationships/build", json={'data': {'type': 'builds', 'id': b['id']}})
+          print('build attached')
+          me = api('GET', '/v1/users?limit=50', ok=True)
+          email = ''
+          if me:
+              for u in me['data']:
+                  if 'ACCOUNT_HOLDER' in u['attributes'].get('roles', []): email = u['attributes']['username']
+          print('email found', bool(email))
+          notes = ("佛说 (BuddhaSay) is a Buddhist scripture library with an AI Dharma teacher. Sign-in is not required to use the app. "
+                   "Native iOS features: the sutra reader keeps playing audio in the background and on the lock screen (background audio), text is read aloud with on-device iOS speech, "
+                   "an optional daily practice reminder uses local notifications. "
+                   "Before the AI answers for the first time, the app asks for consent to send the question to a third-party AI service. "
+                   "The app is not available in mainland China.")
+          attrs = {'contactFirstName': 'Fandao', 'contactLastName': 'Hong', 'demoAccountRequired': False, 'notes': notes}
+          if email: attrs['contactEmail'] = email
+          if os.environ.get('REVIEW_PHONE'): attrs['contactPhone'] = os.environ['REVIEW_PHONE']
+          rd = api('GET', f"/v1/appStoreVersions/{v['id']}/appStoreReviewDetail", ok=True)
+          if rd and rd.get('data'):
+              api('PATCH', f"/v1/appStoreReviewDetails/{rd['data']['id']}", json={'data': {'type': 'appStoreReviewDetails', 'id': rd['data']['id'], 'attributes': attrs}})
+          else:
+              api('POST', '/v1/appStoreReviewDetails', json={'data': {'type': 'appStoreReviewDetails', 'attributes': attrs, 'relationships': {'appStoreVersion': {'data': {'type': 'appStoreVersions', 'id': v['id']}}}}})
+          print('review details saved; phone set:', 'contactPhone' in attrs)
+          subs = api('GET', f"/v1/reviewSubmissions?filter[app]={APP}&filter[state]=READY_FOR_REVIEW,UNRESOLVED_ISSUES", ok=True)
+          sub = subs['data'][0] if subs and subs['data'] else api('POST', '/v1/reviewSubmissions', json={'data': {'type': 'reviewSubmissions', 'attributes': {'platform': 'IOS'}, 'relationships': {'app': {'data': {'type': 'apps', 'id': APP}}}}})['data']
+          print('submission', sub['id'], sub['attributes'].get('state'))
+          items = api('GET', f"/v1/reviewSubmissions/{sub['id']}/items", ok=True)
+          if not (items and items['data']):
+              api('POST', '/v1/reviewSubmissionItems', json={'data': {'type': 'reviewSubmissionItems', 'relationships': {'reviewSubmission': {'data': {'type': 'reviewSubmissions', 'id': sub['id']}}, 'appStoreVersion': {'data': {'type': 'appStoreVersions', 'id': v['id']}}}}})
+          r = api('PATCH', f"/v1/reviewSubmissions/{sub['id']}", json={'data': {'type': 'reviewSubmissions', 'id': sub['id'], 'attributes': {'submitted': True}}})
+          print('SUBMITTED', r['data']['attributes'])
+          P
+          set -o pipefail
+          python sub.py 2>&1 | tee out.txt
+      - if: always()
+        run: |
+          { echo '```'; cat out.txt; echo '```'; } >> $GITHUB_STEP_SUMMARY
