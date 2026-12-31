@@ -1,4 +1,4 @@
-# 佛说 iOS：在 GitHub 云端 Mac 上生成工程、打包、上传 TestFlight，并上传 App Store 截图（build 8 起：白话录音下载到本机 BSDL + 断网页面）
+# 佛说 iOS：在 GitHub 云端 Mac 上生成工程、打包、上传 TestFlight，并上传 App Store 截图（build 8 起：白话录音下载到本机 BSDL + 断网页面；build 10 起自测含真断网启动）
 name: ios
 on: { workflow_dispatch: {} }
 env:
@@ -193,6 +193,10 @@ jobs:
                   for t in [20.0, 45.0, 75.0] {
                       DispatchQueue.main.asyncAfter(deadline: .now() + t) { [weak self] in self?.bsDiag() }
                   }
+                  // 断网启动自测：40 秒时如果停在本地页（网站打不开），检查已下载清单和本地播放
+                  DispatchQueue.main.asyncAfter(deadline: .now() + 40) { [weak self] in
+                      if self?.webView?.url?.scheme == "capacitor" { self?.offDiag("NETOFF") }
+                  }
                   DispatchQueue.main.asyncAfter(deadline: .now() + 100) { [weak self] in
                       guard let self = self, let base = self.bridge?.config.localURL else { return }
                       self.webView?.load(URLRequest(url: base.appendingPathComponent("offline.html")))
@@ -237,7 +241,7 @@ jobs:
                       }
                   }
               }
-              func offDiag() {
+              func offDiag(_ tag: String = "OFF") {
                   let js = #"""
                   const r = { href: location.href, list: !!(window.__bsoff), n: window.__bsoff && window.__bsoff.n };
                   const a = document.getElementById('a');
@@ -248,8 +252,8 @@ jobs:
                   """#
                   webView?.callAsyncJavaScript(js, arguments: [:], in: nil, in: .page) { res in
                       switch res {
-                      case .success(let v): NSLog("BSDIAG OFF %@", String(describing: v))
-                      case .failure(let e): NSLog("BSDIAG OFF error %@", e.localizedDescription)
+                      case .success(let v): NSLog("BSDIAG %@ %@", tag, String(describing: v))
+                      case .failure(let e): NSLog("BSDIAG %@ error %@", tag, e.localizedDescription)
                       }
                   }
               }
@@ -579,10 +583,23 @@ jobs:
           grep -q '\\"bs\\":true\|"bs":true' $RUNNER_TEMP/diag.txt && grep -q '\\"apple\\":true\|"apple":true' $RUNNER_TEMP/diag.txt || { echo "SELF-TEST FAILED: no BSAuth / Apple button" | tee -a $RUNNER_TEMP/sum.txt; exit 1; }
           grep -q '\\"dlok\\":true\|"dlok":true' $RUNNER_TEMP/diag.txt || { echo "SELF-TEST FAILED: offline download / local playback" | tee -a $RUNNER_TEMP/sum.txt; exit 1; }
           grep -q '\\"offok\\":true\|"offok":true' $RUNNER_TEMP/diag.txt || { echo "SELF-TEST FAILED: offline page" | tee -a $RUNNER_TEMP/sum.txt; exit 1; }
+          # 真断网再启动：把网站域名指到本机，App 打不开网站，应自动落到本地页并列出已下载的经、能播
+          printf '127.0.0.1 buddhasay.com\n::1 buddhasay.com\n' | sudo tee -a /etc/hosts >/dev/null
+          sudo dscacheutil -flushcache; sudo killall -HUP mDNSResponder || true
+          curl -s -m 8 -o /dev/null -w 'site from runner: %{http_code}\n' https://buddhasay.com/zh/ | tee -a $RUNNER_TEMP/sum.txt || true
+          xcrun simctl terminate $UDID $BUNDLE_ID || true
+          sleep 3
+          xcrun simctl launch $UDID $BUNDLE_ID
+          sleep 60
+          xcrun simctl io $UDID screenshot $RUNNER_TEMP/sim-netoff.png || true
+          xcrun simctl spawn $UDID log show --last 75s --style compact --predicate 'eventMessage CONTAINS "BSDIAG"' > $RUNNER_TEMP/diag2.txt 2>&1 || true
+          sudo sed -i '' '/buddhasay\.com/d' /etc/hosts; sudo dscacheutil -flushcache; sudo killall -HUP mDNSResponder || true
+          { echo "network off launch:"; grep BSDIAG $RUNNER_TEMP/diag2.txt | cut -c1-400; } | tee -a $RUNNER_TEMP/sum.txt
+          grep 'BSDIAG NETOFF' $RUNNER_TEMP/diag2.txt | grep -q 'offok.\{0,4\}:true' || { echo "SELF-TEST FAILED: network-off launch does not reach offline page" | tee -a $RUNNER_TEMP/sum.txt; exit 1; }
           echo "SELF-TEST OK" | tee -a $RUNNER_TEMP/sum.txt
       - uses: actions/upload-artifact@v4
         if: always()
-        with: { name: sim, path: "${{ runner.temp }}/sim.png" }
+        with: { name: sim, path: "${{ runner.temp }}/sim*.png" }
       - name: Turn on Sign in with Apple for the App ID
         run: |
           python3 -m pip install --quiet --break-system-packages pyjwt cryptography requests || python3 -m pip install --quiet pyjwt cryptography requests
