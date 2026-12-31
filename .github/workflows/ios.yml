@@ -1,4 +1,4 @@
-# 佛说 iOS：在 GitHub 云端 Mac 上生成工程、打包、上传 TestFlight，并上传 App Store 截图（build 8 起：白话录音下载到本机 BSDL）
+# 佛说 iOS：在 GitHub 云端 Mac 上生成工程、打包、上传 TestFlight，并上传 App Store 截图（build 8 起：白话录音下载到本机 BSDL + 断网页面）
 name: ios
 on: { workflow_dispatch: {} }
 env:
@@ -40,8 +40,60 @@ jobs:
           echo "<!DOCTYPE html><meta charset=utf-8><title>佛说</title><script>location.replace('https://buddhasay.com/zh/?src=ios')</script>" > www/index.html
           cat > www/offline.html <<'J'
           <!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>佛说</title>
-          <style>body{margin:0;min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;background:#141b2d;color:#f4ecd8;font:16px/1.7 system-ui,-apple-system,sans-serif;text-align:center;padding:24px;box-sizing:border-box}img{width:96px;height:96px;border-radius:22px;margin-bottom:18px}button{margin-top:18px;border:0;border-radius:999px;padding:10px 26px;background:#d4af6a;color:#141b2d;font:600 16px system-ui}</style></head>
-          <body><img src="icon.png" alt=""><div>暂时连不上网络。<br>连上网后点下面重试。</div><div style="opacity:.75;font-size:14px;margin-top:6px">No connection. Tap to try again.</div><button onclick="location.href='https://buddhasay.com/zh/?src=ios'">重试 / Retry</button></body></html>
+          <style>
+          body{margin:0;min-height:100vh;background:#141b2d;color:#f4ecd8;font:16px/1.6 system-ui,-apple-system,sans-serif;padding:calc(env(safe-area-inset-top) + 16px) 16px calc(env(safe-area-inset-bottom) + 96px);box-sizing:border-box}
+          .top{display:flex;align-items:center;gap:12px}.top img{width:44px;height:44px;border-radius:11px}.top div{flex:1}.top b{display:block;font-size:18px}.top span{font-size:13px;opacity:.65}
+          .retry{border:0;border-radius:999px;padding:8px 18px;background:#d4af6a;color:#141b2d;font:600 15px system-ui}
+          h3{font-size:15px;opacity:.7;margin:22px 0 6px}
+          .row{display:flex;align-items:center;gap:12px;width:100%;background:none;border:0;border-bottom:1px solid rgba(244,236,216,.08);color:inherit;font:inherit;text-align:left;padding:12px 2px}
+          .row b{flex:1;font-weight:500}.row em{font-style:normal;font-size:13px;opacity:.55;width:24px}.row span{font-size:12px;opacity:.55}
+          .row.now b,.row.now em{color:#e4c27a}
+          .none{opacity:.6;padding:14px 2px}
+          .back{background:none;border:0;color:#e4c27a;font:inherit;padding:8px 0}
+          .pl{position:fixed;left:0;right:0;bottom:0;background:#0e1424;border-top:1px solid rgba(244,236,216,.1);padding:10px 14px calc(10px + env(safe-area-inset-bottom));display:flex;align-items:center;gap:12px}
+          .pl[hidden]{display:none}.pl button{width:46px;height:46px;border-radius:50%;border:0;background:#e4c27a;color:#141b2d;font-size:18px}.pl button.nx{background:none;color:#e4c27a;width:36px}
+          .pl div{flex:1;min-width:0}.pl b{display:block;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.pl input{width:100%;accent-color:#e4c27a}.pl span{font-size:12px;opacity:.6}
+          </style></head>
+          <body><div class="top"><img src="icon.png" alt=""><div><b>暂时连不上网络</b><span>已下载的录音照样能听</span></div><button class="retry" onclick="location.href='https://buddhasay.com/zh/?src=ios'">重试</button></div>
+          <div id="l"></div>
+          <div class="pl" id="p" hidden><button id="pp">❚❚</button><div><b id="pt"></b><input id="sk" type="range" min="0" max="1000" value="0"><span id="tm"></span></div><button class="nx" id="nx">›|</button></div>
+          <audio id="a" preload="auto" playsinline></audio>
+          <script>
+          (function(){
+            var L=document.getElementById('l'),A=document.getElementById('a'),cur=null,pl={b:null,k:-1},have={},meta=[];
+            function esc(s){return String(s==null?'':s).replace(/[&<>"]/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]})}
+            function fid(u){var m=/([^\/?#]+?)(?:\.mp3)?(?:[?#].*)?$/.exec(String(u||''));return m?m[1]:''}
+            function nm(b){return String(b.zh||b.name||'').replace(/[（(]白话[^）)]*[）)]/,'')}
+            function mmss(s){s=Math.round(s||0);var m=Math.floor(s/60),x=s%60;return m+':'+(x<10?'0':'')+x}
+            function secs(b){return (b.secs||[]).filter(function(s){return have[fid(s.f)]})}
+            function P(){return window.Capacitor&&Capacitor.Plugins&&Capacitor.Plugins.BSDL}
+            function draw(){
+              if(!cur){
+                var bs=meta.filter(function(b){return secs(b).length});
+                L.innerHTML='<h3>已下载</h3>'+(bs.length?bs.map(function(b,i){return '<button class="row" data-b="'+meta.indexOf(b)+'"><b>'+esc(nm(b))+'</b><span>'+secs(b).length+' 节</span></button>'}).join(''):'<div class="none">还没有下载的录音。连上网后，在「白话听经」里点「下载」。</div>');
+              }else{
+                var ss=secs(cur);
+                L.innerHTML='<button class="back" data-back>‹ 已下载</button><h3>'+esc(nm(cur))+'</h3>'+ss.map(function(s,k){return '<button class="row'+(pl.b===cur&&pl.k===k?' now':'')+'" data-k="'+k+'"><em>'+(k+1)+'</em><b>'+esc(s.t||('第 '+(k+1)+' 节'))+'</b><span>'+(s.d?mmss(s.d):'')+'</span></button>'}).join('');
+              }
+            }
+            function play(b,k){var ss=secs(b);if(k<0||k>=ss.length)return;pl={b:b,k:k};A.src='bsaudio://f/'+fid(ss[k].f)+'.mp3';A.play().catch(function(){});
+              document.getElementById('p').hidden=false;document.getElementById('pt').textContent=nm(b)+' · '+(ss[k].t||('第 '+(k+1)+' 节'));draw()}
+            L.addEventListener('click',function(e){var t=e.target;
+              if(t.closest('[data-back]')){cur=null;draw();return}
+              var b=t.closest('[data-b]');if(b){cur=meta[+b.dataset.b];draw();return}
+              var k=t.closest('[data-k]');if(k){play(cur,+k.dataset.k)}});
+            document.getElementById('pp').onclick=function(){if(A.paused)A.play().catch(function(){});else A.pause()};
+            document.getElementById('nx').onclick=function(){play(pl.b,pl.k+1)};
+            var sk=document.getElementById('sk');sk.oninput=function(){if(A.duration)A.currentTime=A.duration*sk.value/1000};
+            A.ontimeupdate=function(){if(A.duration){if(document.activeElement!==sk)sk.value=Math.round(A.currentTime/A.duration*1000);document.getElementById('tm').textContent=mmss(A.currentTime)+' / '+mmss(A.duration)}};
+            A.onended=function(){play(pl.b,pl.k+1)};
+            A.onplay=A.onpause=function(){document.getElementById('pp').textContent=A.paused?'▶':'❚❚'};
+            function load(n){var p=P();if(!p){if((n||0)<30)setTimeout(function(){load((n||0)+1)},200);else draw();return}
+              Promise.all([p.list(),p.getMeta()]).then(function(r){(r[0].items||[]).forEach(function(x){have[x.id]=1});try{meta=JSON.parse(r[1].json||'[]')||[]}catch(e){meta=[]}window.__bsoff={n:meta.filter(function(b){return secs(b).length}).length};draw()}).catch(function(){draw()})}
+            window.__bsplay0=function(){var b=meta.filter(function(x){return secs(x).length})[0];if(b)play(b,0);return !!b};
+            load(0);
+          })();
+          </script></body></html>
           J
           mkdir -p ../tools && (cd ../tools && npm init -y >/dev/null && npm i --no-audit --no-fund playwright@1 >/dev/null && npx playwright install chromium >/dev/null)
           cat > ../tools/icon.js <<'J'
@@ -104,15 +156,47 @@ jobs:
               override func webViewConfiguration(for instanceConfiguration: InstanceConfiguration) -> WKWebViewConfiguration {
                   let c = super.webViewConfiguration(for: instanceConfiguration)
                   c.setURLSchemeHandler(BSAudioScheme(), forURLScheme: "bsaudio")
+                  // 网页录音下载面板（官网组 bs-dl.js）用的 window.BSDL：save/has/url/remove，并把已下载清单同步给原生，断网页面要用
+                  let shim = #"""
+                  (function(){
+                    if(window.BSDL||!/(^|\.)buddhasay\.com$/.test(location.hostname))return;
+                    function P(){return window.Capacitor&&Capacitor.Plugins&&Capacitor.Plugins.BSDL}
+                    function id(u){var m=/([^\/?#]+?)(?:\.mp3)?(?:[?#].*)?$/.exec(String(u||''));return m?m[1]:''}
+                    function abs(u){try{return new URL(u,location.href).href}catch(e){return String(u)}}
+                    function sync(){try{var p=P();if(p)p.putMeta({json:localStorage.getItem('bs_aud_off')||'[]'})}catch(e){}}
+                    window.BSDL={native:true,
+                      save:function(u){return P().download({id:id(u),url:abs(u)}).then(function(r){setTimeout(sync,800);return r})},
+                      has:function(u){return P().has({ids:[id(u)]}).then(function(r){return !!(r.have&&r.have[id(u)])})},
+                      url:function(u){return P().local({id:id(u)}).then(function(r){if(!r.url)throw new Error('gone');return r.url})},
+                      remove:function(u){return P().remove({ids:[id(u)]}).then(function(r){setTimeout(sync,800);return r})}};
+                    addEventListener('load',function(){setTimeout(sync,4000)});
+                    document.addEventListener('visibilitychange',sync);
+                    setInterval(sync,30000);
+                  })();
+                  """#
+                  c.userContentController.addUserScript(WKUserScript(source: shim, injectionTime: .atDocumentStart, forMainFrameOnly: true))
                   return c
               }
               override func capacitorDidLoad() {
                   bridge?.registerPluginInstance(BSAuthPlugin())
                   bridge?.registerPluginInstance(BSDLPlugin())
+                  // 20 秒还几乎没加载出来（比如网站打不开），就落到本地断网页：列出已下载的录音，能直接听
+                  DispatchQueue.main.asyncAfter(deadline: .now() + 20) { [weak self] in
+                      guard let self = self, let wv = self.webView, let base = self.bridge?.config.localURL else { return }
+                      if wv.url == nil || (wv.isLoading && wv.estimatedProgress < 0.3) {
+                          wv.stopLoading()
+                          wv.load(URLRequest(url: base.appendingPathComponent("offline.html")))
+                      }
+                  }
                   #if DEBUG
                   NSLog("BSDIAG registered BSAuth")
                   for t in [20.0, 45.0, 75.0] {
                       DispatchQueue.main.asyncAfter(deadline: .now() + t) { [weak self] in self?.bsDiag() }
+                  }
+                  DispatchQueue.main.asyncAfter(deadline: .now() + 100) { [weak self] in
+                      guard let self = self, let base = self.bridge?.config.localURL else { return }
+                      self.webView?.load(URLRequest(url: base.appendingPathComponent("offline.html")))
+                      DispatchQueue.main.asyncAfter(deadline: .now() + 8) { [weak self] in self?.offDiag() }
                   }
                   #endif
               }
@@ -127,13 +211,14 @@ jobs:
                   if (P) {
                     try {
                       const u = new URL('/api/film/f/jgbh-zh-01.mp3', location.href).href;
-                      const d = await P.download({ id: 'selftest-jg01', url: u }); r.dlBytes = d.bytes;
-                      const l = await P.local({ id: 'selftest-jg01' }); r.local = l.url;
+                      const d = await P.download({ id: 'jgbh-zh-01', url: u }); r.dlBytes = d.bytes;
+                      const l = await P.local({ id: 'jgbh-zh-01' }); r.local = l.url;
                       const a = new Audio(); a.preload = 'metadata'; a.src = l.url;
                       r.dur = await new Promise((z) => { a.onloadedmetadata = () => z(a.duration); a.onerror = () => z('err ' + (a.error && a.error.code)); setTimeout(() => z('timeout'), 15000); });
                       r.dlok = typeof r.dur === 'number' && r.dur > 1;
-                      const h = await P.has({ ids: ['selftest-jg01', 'nope'] }); r.has = JSON.stringify(h.have);
-                      await P.remove({ ids: ['selftest-jg01'] });
+                      const h = await P.has({ ids: ['jgbh-zh-01', 'nope'] }); r.has = JSON.stringify(h.have);
+                      await P.putMeta({ json: JSON.stringify([{ code: 'selftest', name: '自测经（白话）', secs: [{ f: '/api/film/f/jgbh-zh-01.mp3', t: '第1节', d: 48 }] }]) });
+                      const g = await P.getMeta(); r.meta = (g.json || '').length;
                     } catch (e) { r.dlerr = String(e && e.message || e).slice(0, 120); }
                   }
                   if (window.PrajnaMF) {
@@ -149,6 +234,22 @@ jobs:
                       switch res {
                       case .success(let v): NSLog("BSDIAG %@", String(describing: v))
                       case .failure(let e): NSLog("BSDIAG error %@", e.localizedDescription)
+                      }
+                  }
+              }
+              func offDiag() {
+                  let js = #"""
+                  const r = { href: location.href, list: !!(window.__bsoff), n: window.__bsoff && window.__bsoff.n };
+                  const a = document.getElementById('a');
+                  r.offdur = await new Promise((z) => { if (!a || !window.__bsplay0 || !window.__bsplay0()) return z('none'); a.onloadedmetadata = () => z(a.duration); a.onerror = () => z('err ' + (a.error && a.error.code)); setTimeout(() => z('timeout'), 15000); });
+                  r.offok = r.n > 0 && typeof r.offdur === 'number' && r.offdur > 1;
+                  try { a.pause(); } catch (e) {}
+                  return JSON.stringify(r);
+                  """#
+                  webView?.callAsyncJavaScript(js, arguments: [:], in: nil, in: .page) { res in
+                      switch res {
+                      case .success(let v): NSLog("BSDIAG OFF %@", String(describing: v))
+                      case .failure(let e): NSLog("BSDIAG OFF error %@", e.localizedDescription)
                       }
                   }
               }
@@ -340,7 +441,9 @@ jobs:
                   CAPPluginMethod(name: "has", returnType: CAPPluginReturnPromise),
                   CAPPluginMethod(name: "local", returnType: CAPPluginReturnPromise),
                   CAPPluginMethod(name: "remove", returnType: CAPPluginReturnPromise),
-                  CAPPluginMethod(name: "list", returnType: CAPPluginReturnPromise)
+                  CAPPluginMethod(name: "list", returnType: CAPPluginReturnPromise),
+                  CAPPluginMethod(name: "putMeta", returnType: CAPPluginReturnPromise),
+                  CAPPluginMethod(name: "getMeta", returnType: CAPPluginReturnPromise)
               ]
               static let hosts: Set<String> = ["buddhasay.com", "www.buddhasay.com", "saodixiang.com", "www.saodixiang.com"]
               private var obs: [Int: NSKeyValueObservation] = [:]
@@ -405,6 +508,16 @@ jobs:
                   call.resolve(["removed": n])
               }
 
+              // 已下载清单（经名、节名、文件），断网页面用
+              @objc func putMeta(_ call: CAPPluginCall) {
+                  let j = call.getString("json") ?? "[]"
+                  if j.utf8.count > 2_000_000 { call.reject("too big"); return }
+                  do { try j.write(to: BSAudioStore.dir.appendingPathComponent("meta.json"), atomically: true, encoding: .utf8); call.resolve() } catch { call.reject("save failed", nil, error) }
+              }
+              @objc func getMeta(_ call: CAPPluginCall) {
+                  let j = (try? String(contentsOf: BSAudioStore.dir.appendingPathComponent("meta.json"), encoding: .utf8)) ?? "[]"
+                  call.resolve(["json": j])
+              }
               @objc func list(_ call: CAPPluginCall) {
                   let fs = (try? FileManager.default.contentsOfDirectory(at: BSAudioStore.dir, includingPropertiesForKeys: nil)) ?? []
                   var items: [[String: Any]] = []
@@ -459,12 +572,13 @@ jobs:
           xcrun simctl bootstatus $UDID -b
           xcrun simctl install $UDID "$APP"
           xcrun simctl launch $UDID $BUNDLE_ID
-          sleep 100
+          sleep 135
           xcrun simctl io $UDID screenshot $RUNNER_TEMP/sim.png || true
           xcrun simctl spawn $UDID log show --last 5m --style compact --predicate 'eventMessage CONTAINS "BSDIAG"' > $RUNNER_TEMP/diag.txt 2>&1 || true
           { echo "simulator:"; grep BSDIAG $RUNNER_TEMP/diag.txt | cut -c1-600; } | tee -a $RUNNER_TEMP/sum.txt
           grep -q '\\"bs\\":true\|"bs":true' $RUNNER_TEMP/diag.txt && grep -q '\\"apple\\":true\|"apple":true' $RUNNER_TEMP/diag.txt || { echo "SELF-TEST FAILED: no BSAuth / Apple button" | tee -a $RUNNER_TEMP/sum.txt; exit 1; }
           grep -q '\\"dlok\\":true\|"dlok":true' $RUNNER_TEMP/diag.txt || { echo "SELF-TEST FAILED: offline download / local playback" | tee -a $RUNNER_TEMP/sum.txt; exit 1; }
+          grep -q '\\"offok\\":true\|"offok":true' $RUNNER_TEMP/diag.txt || { echo "SELF-TEST FAILED: offline page" | tee -a $RUNNER_TEMP/sum.txt; exit 1; }
           echo "SELF-TEST OK" | tee -a $RUNNER_TEMP/sum.txt
       - uses: actions/upload-artifact@v4
         if: always()
