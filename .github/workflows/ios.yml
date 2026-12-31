@@ -255,6 +255,13 @@ jobs:
           t2=t.replace('customClass="CAPBridgeViewController" customModule="Capacitor"','customClass="BSViewController" customModule="App" customModuleProvider="target"')
           assert t2!=t, 'storyboard not patched'
           open(sb,'w').write(t2)
+          # Capacitor 8：SceneDelegate 在代码里直接 new CAPBridgeViewController()，故事板不起作用，要改这里
+          sd='App/SceneDelegate.swift'
+          import os
+          if os.path.exists(sd):
+              u=open(sd).read(); u2=u.replace('rootViewController = CAPBridgeViewController()','rootViewController = BSViewController()')
+              assert u2!=u, 'SceneDelegate not patched'
+              open(sd,'w').write(u2)
           import plistlib
           plistlib.dump({'com.apple.developer.applesignin':['Default']},open('App/App.entitlements','wb'))
           x='App.xcodeproj/project.pbxproj'; p=open(x).read()
@@ -263,7 +270,7 @@ jobs:
           open(x,'w').write(p)
           PY
           grep -c CODE_SIGN_ENTITLEMENTS App.xcodeproj/project.pbxproj
-          grep -n BSViewController App/Base.lproj/Main.storyboard
+          grep -n BSViewController App/Base.lproj/Main.storyboard App/SceneDelegate.swift
           grep -n "class BS\|^import" App/AppDelegate.swift
       - name: Simulator self-test (plugin + Apple button)
         run: |
