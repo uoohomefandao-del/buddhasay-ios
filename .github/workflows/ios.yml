@@ -180,10 +180,10 @@ jobs:
               override func capacitorDidLoad() {
                   bridge?.registerPluginInstance(BSAuthPlugin())
                   bridge?.registerPluginInstance(BSDLPlugin())
-                  // 20 秒还几乎没加载出来（比如网站打不开），就落到本地断网页：列出已下载的录音，能直接听
-                  DispatchQueue.main.asyncAfter(deadline: .now() + 20) { [weak self] in
+                  // 45 秒还几乎没加载出来（比如网站打不开），就落到本地断网页：列出已下载的录音，能直接听；网慢时不过早打断（页面上有「重试」）
+                  DispatchQueue.main.asyncAfter(deadline: .now() + 45) { [weak self] in
                       guard let self = self, let wv = self.webView, let base = self.bridge?.config.localURL else { return }
-                      if wv.url == nil || (wv.isLoading && wv.estimatedProgress < 0.3) {
+                      if wv.url == nil || (wv.isLoading && wv.estimatedProgress < 0.2) || wv.url?.absoluteString == "about:blank" {
                           wv.stopLoading()
                           wv.load(URLRequest(url: base.appendingPathComponent("offline.html")))
                       }
@@ -193,8 +193,8 @@ jobs:
                   for t in [20.0, 45.0, 75.0] {
                       DispatchQueue.main.asyncAfter(deadline: .now() + t) { [weak self] in self?.bsDiag() }
                   }
-                  // 断网启动自测：40 秒时如果停在本地页（网站打不开），检查已下载清单和本地播放
-                  DispatchQueue.main.asyncAfter(deadline: .now() + 40) { [weak self] in
+                  // 断网启动自测：55 秒时如果停在本地页（网站打不开），检查已下载清单和本地播放
+                  DispatchQueue.main.asyncAfter(deadline: .now() + 55) { [weak self] in
                       if self?.webView?.url?.scheme == "capacitor" { self?.offDiag("NETOFF") }
                   }
                   DispatchQueue.main.asyncAfter(deadline: .now() + 100) { [weak self] in
@@ -600,9 +600,9 @@ jobs:
           xcrun simctl terminate $UDID $BUNDLE_ID || true
           sleep 3
           xcrun simctl launch $UDID $BUNDLE_ID
-          sleep 100
+          sleep 120
           xcrun simctl io $UDID screenshot $RUNNER_TEMP/sim-netoff.png || true
-          xcrun simctl spawn $UDID log show --last 115s --style compact --predicate 'eventMessage CONTAINS "BSDIAG"' > $RUNNER_TEMP/diag2.txt 2>&1 || true
+          xcrun simctl spawn $UDID log show --last 135s --style compact --predicate 'eventMessage CONTAINS "BSDIAG"' > $RUNNER_TEMP/diag2.txt 2>&1 || true
           sudo sed -i '' '/buddhasay\.com/d' /etc/hosts; sudo dscacheutil -flushcache; sudo killall -HUP mDNSResponder || true
           { echo "network off launch:"; grep BSDIAG $RUNNER_TEMP/diag2.txt | cut -c1-400; } | tee -a $RUNNER_TEMP/sum.txt
           grep 'BSDIAG NETOFF' $RUNNER_TEMP/diag2.txt | grep -q 'offok.\{0,4\}:true' || { echo "SELF-TEST FAILED: network-off launch does not reach offline page" | tee -a $RUNNER_TEMP/sum.txt; exit 1; }
