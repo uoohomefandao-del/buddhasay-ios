@@ -180,14 +180,15 @@ jobs:
               override func capacitorDidLoad() {
                   bridge?.registerPluginInstance(BSAuthPlugin())
                   bridge?.registerPluginInstance(BSDLPlugin())
-                  // 45 秒还几乎没加载出来（比如网站打不开），就落到本地断网页：列出已下载的录音，能直接听；网慢时不过早打断（页面上有「重试」）
-                  DispatchQueue.main.asyncAfter(deadline: .now() + 45) { [weak self] in
+                  // 45 秒还几乎没加载出来（比如网站打不开），就落到本地断网页：列出已下载的录音，能直接听；网慢时不过早打断（页面上有「重试」）。之后到 110 秒还是空白页就再试几次（一次不一定换得过去）
+                  for t0 in [45.0, 60.0, 75.0, 90.0, 110.0] { DispatchQueue.main.asyncAfter(deadline: .now() + t0) { [weak self] in
                       guard let self = self, let wv = self.webView, let base = self.bridge?.config.localURL else { return }
-                      if wv.url == nil || (wv.isLoading && wv.estimatedProgress < 0.2) || wv.url?.absoluteString == "about:blank" {
+                      let blank = wv.url == nil || wv.url?.absoluteString == "about:blank"
+                      if wv.url?.scheme != "capacitor" && (blank || (t0 == 45.0 && wv.isLoading && wv.estimatedProgress < 0.2)) {
                           wv.stopLoading()
                           wv.load(URLRequest(url: base.appendingPathComponent("offline.html")))
                       }
-                  }
+                  } }
                   #if DEBUG
                   NSLog("BSDIAG registered BSAuth")
                   for t in [20.0, 45.0, 75.0] {
